@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="da">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Butikker i Danmark fra OpenStreetMap | data til kortet på Promolet.dk</title>
+<meta name="description" content="Supermarkeder, apoteker og butikker fra andre kæder i Danmark. OpenStreetMap-data i JSON-format, opdateret hver uge.">
+<link rel="canonical" href="https://aeronavtik.github.io/promolet-dk-osm/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Butikker i Danmark fra OpenStreetMap | data til kortet på Promolet.dk">
+<meta property="og:description" content="Supermarkeder, apoteker og butikker fra andre kæder i Danmark. OpenStreetMap-data i JSON-format, opdateret hver uge.">
+<meta property="og:url" content="https://aeronavtik.github.io/promolet-dk-osm/">
+<style>
+body{font:17px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#222;max-width:46rem;margin:0 auto;padding:2rem 1.2rem;overflow-wrap:break-word}
+h1{font-size:1.6rem;line-height:1.3}
+h2{font-size:1.2rem;margin-top:2rem}
+code{background:#f2f2f2;padding:.1em .3em;border-radius:3px}
+a{color:#2a5aa0}
+table{border-collapse:collapse;width:100%}
+th,td{text-align:left;vertical-align:top;padding:.45rem .8rem .45rem 0;border-bottom:1px solid #ddd}
+dt{margin-top:.6rem}
+dd{margin:0}
+footer{margin-top:3rem;font-size:.9rem;color:#666}
+</style>
+</head>
+<body>
+<h1>Butikker i Danmark fra OpenStreetMap</h1>
+<p>Hver uge samler vi butikker fra danske kæder i OpenStreetMap. Dataene bruges på
+<a href="https://promolet.dk/butikker/">butikskortet på Promolet.dk</a>, men alle kan hente filerne.</p>
+<p id="meta">Dataene bliver opdateret en gang om ugen.</p>
+<h2>Hvad er der i filerne?</h2>
+<p>Dataene dækker alle 98 kommuner, men ikke Færøerne og Grønland. København står som én by uden postdistrikter, og Frederiksberg står for sig selv.</p>
+<ul>
+<li><a href="food.json"><code>food.json</code></a>: dagligvarebutikker og butikscentre</li>
+<li><a href="other.json"><code>other.json</code></a>: apoteker, personlig pleje, byggemarkeder, møbler, tøj, sko, elektronik, sport, legetøj og dyrehandlere</li>
+<li><a href="places.json"><code>places.json</code></a>: stationer, rådhuse, posthuse, hospitaler, torve, kirker og museer</li>
+<li><a href="meta.json"><code>meta.json</code></a>: tidspunktet for opdateringen og antallet af steder</li>
+</ul>
+<p>Filerne er bygget op som svar fra Overpass API.</p>
+<h2>Ret fejl i dataene</h2>
+<p>Forkerte adresser og åbningstider kan rettes i <a href="https://www.openstreetmap.org/">OpenStreetMap</a>. Rettelsen kommer med her efter næste ugentlige opdatering.</p>
+<h2>Hvor bruger vi dataene?</h2>
+<p><a href="https://promolet.dk/">Promolet.dk</a> samler tilbudsaviser fra butikker i Danmark. Scripts, der laver filerne, ligger på
+<a href="https://github.com/aeronavtik/promolet-dk-osm">github.com/aeronavtik/promolet-dk-osm</a>.</p>
+<footer>Data © <a href="https://www.openstreetmap.org/copyright">bidragydere til OpenStreetMap</a>, ODbL-licens.</footer>
+
+<script>
+fetch('meta.json').then(function (r) { return r.json(); }).then(function (m) {
+  var c = m.counts, n = function (x) { return x.toLocaleString('da-DK'); };
+  document.getElementById('meta').textContent = 'Sidst opdateret: ' + new Date(m.generated).toLocaleDateString('da-DK') + '. Dagligvarebutikker og butikscentre: ' + n(c.food) + ', andre butikker: ' + n(c.other) + ', andre steder: ' + n(c.places) + '.';
+}).catch(function () {});
+</script>
+</body>
+</html>

@@ -1,0 +1,178 @@
+# Еженедельная выгрузка магазинов, торговых центров и ориентиров (Дания) из OpenStreetMap
+# для карты магазинов promolet.dk (по образцу aeronavtik/promolet-pl-osm, 01.01.2027). Результат публикуется на GitHub Pages:
+#   https://<пользователь>.github.io/<репозиторий>/meta.json, food.json, other.json, places.json
+
+name: OSM export
+
+on:
+  schedule:
+    # Раз в неделю (решение владельца 16.12.2026: каждый день — слишком часто, файл ~0,55 ГБ, а магазины меняются редко).
+    # Суббота 18:15 UTC: сайт забирает новую выгрузку в 03:30 воскресенья, запас — на опоздание расписания GitHub.
+    # Вторник — запасной запуск: если субботняя выгрузка вышла, он сразу заканчивается
+    - cron: '15 18 * * 6'
+    - cron: '15 18 * * 2'
+  workflow_dispatch:
+  push:
+    # Правка выгрузки или страницы сразу публикует свежую выгрузку: ручной запуск не нужен
+    branches: [main]
+    paths: ['.github/workflows/osm-export.yml', 'build.php', 'addr-export.json', 'index.html']
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: osm-export
+  cancel-in-progress: false
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy3.outputs.page_url || steps.deploy2.outputs.page_url || steps.deploy1.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Install osmium
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool
+
+      - name: Download Denmark extract
+        id: download
+        run: |
+          # Запасной запуск по расписанию не нужен, если выгрузке меньше пяти дней (432000 с)
+          generated=$(curl -sSfL --retry 3 --max-time 30 "https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/meta.json" | grep -oE '"generated":"[^"]+"' | cut -d'"' -f4) || true
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && [ -n "$generated" ] && [ $(( $(date +%s) - $(date -d "$generated" +%s) )) -lt 432000 ]; then
+            echo "Выгрузка от $generated свежая, новая не нужна"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Файл ~0,55 ГБ. Первым идёт зеркало OpenStreetMap France, Geofabrik — запасной; обрыв продолжается с того же места,
+          # целость проверяется по md5. Причина неудачи видна в аннотациях запуска.
+          # get <адрес файла> <адрес md5> <минут на всё>
+          get() {
+            local end=$(( SECONDS + $3 * 60 )) code try md5
+            rm -f dk.osm.pbf
+            for try in 1 2 3 4 5 6 7 8; do
+              [ "$SECONDS" -lt "$end" ] || break
+              code=0
+              curl -sSfL -C - --connect-timeout 30 --max-time $(( end - SECONDS )) --speed-limit 200000 --speed-time 60 -o dk.osm.pbf "$1" || code=$?
+              if [ "$code" -eq 0 ]; then
+                md5=$(curl -sSfL --retry 3 --retry-delay 10 --max-time 60 "$2" | cut -c1-32) || true
+                if [ -n "$md5" ] && [ "$(md5sum < dk.osm.pbf | cut -c1-32)" = "$md5" ]; then
+                  echo "$1: $(stat -c %s dk.osm.pbf) байт, md5 совпал"; return 0
+                fi
+                echo "::warning::$1: md5 не совпал (файл сменился во время скачивания?)"; return 1
+              fi
+              echo "::warning::$1: попытка $try, curl $code, скачано $(stat -c %s dk.osm.pbf 2>/dev/null || echo 0) байт"
+              sleep 30
+            done
+            return 1
+          }
+          fr=https://download.openstreetmap.fr/extracts/europe
+          if get "$fr/denmark.osm.pbf" "$fr/denmark.osm.pbf.md5" 40; then
+            # время данных — из state зеркала: в заголовке файла его может не быть
+            echo "stamp=$(curl -sSfL --retry 3 --max-time 30 "$fr/denmark.state.txt" | sed -n 's/^timestamp=//p' | tr -d '\\')" >> "$GITHUB_OUTPUT" || true
+            exit 0
+          fi
+          # «latest» у Geofabrik — перенаправление на файл с датой; иногда файл ещё не выложен (23.11.2026: lithuania-261122 → 404),
+          # тогда берётся предыдущий из списка папки
+          base=https://download.geofabrik.de/europe/denmark
+          for f in $(curl -sSfL --retry 5 --retry-delay 60 --retry-all-errors --connect-timeout 30 --max-time 60 "$base/" | grep -oE 'denmark-[0-9]{6}\.osm\.pbf' | sort -ru | sed -n '1,2p'); do
+            if get "$base/$f" "$base/$f.md5" 45; then exit 0; fi
+          done
+          # Оба источника недоступны — пропуск, если опубликованной выгрузке меньше девяти дней: сайт берёт её, письмо о сбое не нужно
+          if [ -n "$generated" ] && [ $(( $(date +%s) - $(date -d "$generated" +%s) )) -lt 777600 ]; then
+            echo "::warning::Источники недоступны: выгрузка пропущена, на сайте остаётся выгрузка от $generated"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "::error::Источники недоступны, а опубликованной выгрузке больше девяти дней (${generated:-meta.json не прочитан})"
+          exit 1
+
+      - name: Filter shops, malls and landmarks, cut by the official border
+        if: steps.download.outputs.skip != 'true'
+        run: |
+          # Сначала отбор, потом обрезка: вырезать границу из всего файла долго и требует вдвое больше места на диске
+          # Граница — 98 коммун (admin_level=7). На том же уровне в файле лежат соседи (немецкие Amt, шведские kommun): их отсекает
+          # build.php. Фареры и Гренландия в файл Дании не входят. Ключ -t: без него в файл попадают лишние контуры, и build.php не хватает памяти
+          osmium tags-filter -t dk.osm.pbf r/admin_level=7 -o border.osm.pbf --overwrite
+          osmium export border.osm.pbf --geometry-types=polygon -f geojson -o border.geojson --overwrite
+          php build.php border border.geojson border-dk.geojson
+          osmium tags-filter dk.osm.pbf \
+            nwr/shop=supermarket,convenience,wholesale,general,department_store,mall,beverages,frozen_food,chocolate,confectionery,greengrocer,chemist,perfumery,cosmetics,doityourself,hardware,furniture,variety_store,houseware,garden_centre,interior_decoration,household_linen,bed,kitchen,trade,clothes,fashion,shoes,electronics,computer,appliance,hifi,pet,stationery,sports,outdoor,coffee,gift,discount,car_parts,car_repair,tyres,books,toys,agrarian,art,craft \
+            nwr/amenity=pharmacy,bus_station,townhall,marketplace,hospital,post_office,place_of_worship \
+            nwr/railway=station,halt \
+            nwr/tourism=museum \
+            -o filtered-all.osm.pbf --overwrite
+          osmium extract -p border-dk.geojson filtered-all.osm.pbf -o filtered.osm.pbf --overwrite
+          osmium export filtered.osm.pbf -f geojsonseq --add-unique-id=type_id --geometry-types=point,linestring,polygon -x print_record_separator=false -o filtered.geojsonseq --overwrite
+
+      - name: Build JSON files
+        if: steps.download.outputs.skip != 'true'
+        run: |
+          export OSM_TIMESTAMP="$(osmium fileinfo -g header.option.osmosis_replication_timestamp dk.osm.pbf || true)"
+          OSM_TIMESTAMP="${OSM_TIMESTAMP:-${{ steps.download.outputs.stamp }}}"
+          mkdir -p out
+          php build.php features filtered.geojsonseq out
+          touch out/.nojekyll
+          cp index.html out/   # страница с описанием выгрузки (01.01.2027)
+
+      - name: Add building addresses to shops without a house number
+        if: steps.download.outputs.skip != 'true'
+        run: |
+          # В OSM магазин часто — точка без адреса внутри здания с адресом: берём адрес здания или адресной точки до 30 м
+          # Адресов много: через канал, без файла на десяток гигабайт
+          osmium tags-filter dk.osm.pbf nwr/addr:housenumber -o addr.osm.pbf --overwrite
+          osmium tags-filter dk.osm.pbf n/place=city,town,village -o towns.osm.pbf --overwrite
+          rm -f dk.osm.pbf
+          set -o pipefail
+          osmium export addr.osm.pbf -c addr-export.json -f geojsonseq --geometry-types=point,polygon -x print_record_separator=false -o - | php build.php addresses php://stdin out
+          # Город для точек без addr:city — по почтовому индексу соседей, без индекса — ближайший населённый пункт
+          osmium export towns.osm.pbf -f geojsonseq --geometry-types=point -x print_record_separator=false -o towns.geojsonseq --overwrite
+          php build.php towns towns.geojsonseq out
+
+      - uses: actions/configure-pages@v6
+        if: steps.download.outputs.skip != 'true'
+      - uses: actions/upload-pages-artifact@v5
+        if: steps.download.outputs.skip != 'true'
+        with:
+          path: out
+
+      # Сразу после загрузки GitHub не всегда видит артефакт («No artifacts named github-pages», 24.11.2026 — у Латвии и Эстонии),
+      # а сама публикация иногда падает («Deployment failed, try again later», 24.11.2026 — у Литвы): пауза и до трёх попыток
+      - name: Wait for the artifact
+        if: steps.download.outputs.skip != 'true'
+        run: sleep 20
+      - id: deploy1
+        if: steps.download.outputs.skip != 'true'
+        uses: actions/deploy-pages@v5
+        continue-on-error: true
+      - name: Pause before the second attempt
+        if: steps.deploy1.outcome == 'failure'
+        run: sleep 60
+      - id: deploy2
+        if: steps.deploy1.outcome == 'failure'
+        uses: actions/deploy-pages@v5
+        continue-on-error: true
+      - name: Pause before the third attempt
+        if: steps.deploy2.outcome == 'failure'
+        run: sleep 180
+      - id: deploy3
+        if: steps.deploy2.outcome == 'failure'
+        uses: actions/deploy-pages@v5
+
+      - name: Keep the schedule alive
+        run: |
+          # GitHub отключает расписание, если в репозитории 60 дней нет коммитов: раз в 50 дней — пустой служебный коммит
+          last=$(git log -1 --format=%ct)
+          if [ $(( $(date +%s) - last )) -gt 4320000 ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit --allow-empty -m "keepalive: schedule stays active"
+            git push
+          fi
